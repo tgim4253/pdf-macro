@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PDF Config Builder</title>
+    <style>
+      body {
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        padding: 20px;
+        max-width: 1000px;
+        margin: 0 auto;
+      }
+      input,
+      select,
+      button,
+      textarea {
+        font: inherit;
+      }
+      input[type="text"],
+      input[type="number"],
+      select {
+        padding: 6px 8px;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        margin: 8px 0;
+      }
+      .row > * {
+        flex: 0 0 auto;
+      }
+      .row .grow {
+        flex: 1 1 240px;
+      }
+      .card {
+        border: 1px solid #e5e5e5;
+        border-radius: 10px;
+        padding: 12px;
+        background: #fafafa;
+        margin: 10px 0;
+      }
+      .muted {
+        color: #666;
+        font-size: 12px;
+      }
+      #result a {
+        display: inline-block;
+        margin-right: 10px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>PDF Config Builder</h1>
+
+    <section class="card">
+      <div class="row">
+        <label>URL</label>
+        <input id="url" class="grow" placeholder="https://example.com" />
+      </div>
+      <div class="row">
+        <label>Output 파일명</label>
+        <input id="output" class="grow" placeholder="report_{title}_{n}.pdf" />
+      </div>
+      <div class="muted">지원 변수: <code>{index}</code>, <code>{n}</code>, 헤더 필드명(예: <code>{title}</code>)</div>
+    </section>
+
+    <section class="card">
+      <h2>Header Fields</h2>
+      <div class="row">
+        <label>Header 높이(px)</label>
+        <input id="headerHeight" type="number" value="160" style="width: 120px" />
+        <button id="addField" type="button">필드 추가</button>
+      </div>
+      <div id="fields"></div>
+    </section>
+
+    <section class="card">
+      <h2>Link Rules</h2>
+      <div class="row">
+        <button id="addLinkRule" type="button">링크 규칙 추가</button>
+      </div>
+      <div id="linkRules"></div>
+      <div class="muted">
+        Dynamic 예: pattern <code>/page/:n/</code>, list <code>1,2,3,45</code> 또는 start 1, step 1, max 3
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Body Selector</h2>
+      <div class="row">
+        <input id="bodySelector" class="grow" placeholder="#article" />
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>템플릿</h2>
+      <div class="row">
+        <label>템플릿 이름</label>
+        <input id="templateName" class="grow" />
+      </div>
+
+      <div class="row">
+        <button id="saveTemplate" type="button">현재 설정 저장</button>
+        <button id="loadTemplate" type="button">불러오기</button>
+        <button id="deleteTemplate" type="button">삭제</button>
+      </div>
+
+      <div class="row">
+        <label>저장된 템플릿</label>
+        <select id="templateList" class="grow"></select>
+      </div>
+    </section>
+
+    <div class="row">
+      <button id="generate" type="button">PDF 생성</button>
+    </div>
+
+    <div id="result" style="margin-top: 20px"></div>
+
+    <script src="/main.js"></script>
+  </body>
+</html>

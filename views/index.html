@@ -84,7 +84,7 @@
       </div>
       <div id="linkRules"></div>
       <div class="muted">
-        Dynamic 예: pattern <code>/page/:n/</code>, list <code>1,2,3,45</code> 또는 start 1, step 1, max 3
+        Dynamic 예: pattern <code>/page/:n/*</code>, list <code>1,2,slug</code>. 접속 후 대기는 기본 2000ms이며 SPA 목록이 렌더링된 뒤 주소를 수집함.
       </div>
     </section>
 
@@ -112,6 +112,7 @@
         <label>저장된 템플릿</label>
         <select id="templateList" class="grow"></select>
       </div>
+      <div id="templateStatus" class="muted">템플릿은 <code>templates/*.json</code> 파일로 저장됨</div>
     </section>
 
     <div class="row">

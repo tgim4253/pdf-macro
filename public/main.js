@@ -1,5 +1,6 @@
-const TEMPLATE_STORAGE_KEY = "pdf-macro:templates";
+const LEGACY_TEMPLATE_STORAGE_KEY = "pdf-macro:templates";
 const LAST_CONFIG_KEY = "pdf-macro:lastConfig";
+let templateCache = new Map();
 
 function $(id) {
   return document.getElementById(id);
@@ -23,20 +24,26 @@ function writeJson(key, value) {
   localStorage.setItem(key, JSON.stringify(value));
 }
 
-function getTemplates() {
-  return readJson(TEMPLATE_STORAGE_KEY, {});
+function showTemplateStatus(message, isError = false) {
+  const status = $("templateStatus");
+  status.textContent = message;
+  status.style.color = isError ? "#b00020" : "#666";
 }
 
-function setTemplates(templates) {
-  writeJson(TEMPLATE_STORAGE_KEY, templates);
+async function requestJson(url, options) {
+  const res = await fetch(url, options);
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || !data.ok) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data;
 }
 
 function refreshTemplateList(selectedName) {
   const list = $("templateList");
-  const templates = getTemplates();
 
   list.innerHTML = "";
-  const names = Object.keys(templates).sort((a, b) => a.localeCompare(b));
+  const names = Array.from(templateCache.keys()).sort((a, b) => a.localeCompare(b));
   for (const name of names) {
     const opt = document.createElement("option");
     opt.value = name;
@@ -45,6 +52,34 @@ function refreshTemplateList(selectedName) {
   }
 
   if (selectedName && names.includes(selectedName)) list.value = selectedName;
+}
+
+async function reloadTemplates(selectedName) {
+  const data = await requestJson("/api/templates");
+  templateCache = new Map(data.templates.map((item) => [item.name, item.config]));
+  refreshTemplateList(selectedName);
+}
+
+async function saveTemplateFile(name, config) {
+  await requestJson(`/api/templates/${encodeURIComponent(name)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(config)
+  });
+}
+
+async function migrateLegacyTemplates() {
+  const legacy = readJson(LEGACY_TEMPLATE_STORAGE_KEY, null);
+  if (!legacy || typeof legacy !== "object" || Array.isArray(legacy)) return;
+
+  for (const [name, config] of Object.entries(legacy)) {
+    if (templateCache.has(name)) continue;
+    await saveTemplateFile(name, config);
+    templateCache.set(name, config);
+  }
+
+  localStorage.removeItem(LEGACY_TEMPLATE_STORAGE_KEY);
+  refreshTemplateList();
 }
 
 function defaultConfig() {
@@ -183,13 +218,15 @@ function addLinkRuleRow(rule) {
   const dynamicWrap = document.createElement("div");
   dynamicWrap.className = "row";
 
+  let discoveredTargets = Array.isArray(rule?.targets) ? rule.targets : [];
+
   const pattern = document.createElement("input");
-  pattern.placeholder = "pattern (ex: /page/:n/ )";
+  pattern.placeholder = "pattern (ex: /page/:n/*, * = wildcard)";
   pattern.className = "grow";
   pattern.value = rule?.type === "dynamic" ? rule?.pattern || "" : "";
 
   const list = document.createElement("input");
-  list.placeholder = "list (ex: 1,2,3,45)";
+  list.placeholder = "list (ex: 1,2,slug-name)";
   list.className = "grow";
   list.value = rule?.type === "dynamic" ? rule?.list || "" : "";
 
@@ -217,10 +254,152 @@ function addLinkRuleRow(rule) {
   dynamicWrap.appendChild(step);
   dynamicWrap.appendChild(max);
 
+  const discoveryWrap = document.createElement("div");
+  discoveryWrap.className = "row";
+
+  const sourceSelector = document.createElement("input");
+  sourceSelector.placeholder = "링크 목록 DOM selector (ex: #list)";
+  sourceSelector.className = "grow";
+  sourceSelector.value = rule?.type === "dynamic" ? rule?.source?.selector || "" : "";
+
+  const prefix = document.createElement("input");
+  prefix.placeholder = "URL prefix 필터 (ex: /course/)";
+  prefix.className = "grow";
+  prefix.value = rule?.type === "dynamic" ? rule?.source?.prefix || "" : "";
+
+  const minValue = document.createElement("input");
+  minValue.type = "number";
+  minValue.placeholder = "min 주소값";
+  minValue.style.width = "130px";
+  minValue.value = rule?.type === "dynamic" ? rule?.minValue ?? "" : "";
+  minValue.title = "선택한 주소 값이 숫자로 변환될 때만 최솟값을 적용함";
+
+  const waitAfterLoadMs = document.createElement("input");
+  waitAfterLoadMs.type = "number";
+  waitAfterLoadMs.min = "0";
+  waitAfterLoadMs.max = "60000";
+  waitAfterLoadMs.step = "100";
+  waitAfterLoadMs.placeholder = "접속 후 대기(ms)";
+  waitAfterLoadMs.style.width = "160px";
+  waitAfterLoadMs.value = rule?.type === "dynamic" ? rule?.source?.waitAfterLoadMs ?? 2000 : 2000;
+
+  const pathIndexLabel = document.createElement("label");
+  pathIndexLabel.textContent = "주소 레벨(0부터, 마지막 -1)";
+
+  const pathIndex = document.createElement("input");
+  pathIndex.type = "number";
+  pathIndex.min = "-1";
+  pathIndex.step = "1";
+  pathIndex.style.width = "90px";
+  pathIndex.value = rule?.type === "dynamic" ? rule?.source?.pathIndex ?? -1 : -1;
+
+  const discover = document.createElement("button");
+  discover.type = "button";
+  discover.textContent = "DOM 주소 가져오기";
+
+  discoveryWrap.appendChild(sourceSelector);
+  discoveryWrap.appendChild(prefix);
+  discoveryWrap.appendChild(minValue);
+  discoveryWrap.appendChild(waitAfterLoadMs);
+  discoveryWrap.appendChild(pathIndexLabel);
+  discoveryWrap.appendChild(pathIndex);
+  discoveryWrap.appendChild(discover);
+
+  const discoveryStatus = document.createElement("div");
+  discoveryStatus.className = "muted";
+  discoveryStatus.textContent = discoveredTargets.length
+    ? `저장된 실제 주소 ${discoveredTargets.length}개`
+    : "다른 주소 레벨이 다르면 pattern에서 *로 표시됨";
+
+  const discoveryDebug = document.createElement("details");
+  discoveryDebug.style.display = "none";
+  const discoveryDebugSummary = document.createElement("summary");
+  discoveryDebugSummary.textContent = "가져온 주소 후보 보기";
+  const discoveryDebugUrls = document.createElement("pre");
+  discoveryDebugUrls.style.whiteSpace = "pre-wrap";
+  discoveryDebugUrls.style.wordBreak = "break-all";
+  discoveryDebug.appendChild(discoveryDebugSummary);
+  discoveryDebug.appendChild(discoveryDebugUrls);
+
+  const invalidateDiscoveredTargets = () => {
+    discoveredTargets = [];
+    discoveryStatus.textContent = "조건이 바뀜. DOM 주소 가져오기를 다시 실행하기";
+    discoveryDebug.style.display = "none";
+  };
+  sourceSelector.addEventListener("input", invalidateDiscoveredTargets);
+  prefix.addEventListener("input", invalidateDiscoveredTargets);
+  minValue.addEventListener("input", invalidateDiscoveredTargets);
+  waitAfterLoadMs.addEventListener("input", invalidateDiscoveredTargets);
+  pathIndex.addEventListener("input", invalidateDiscoveredTargets);
+
+  discover.addEventListener("click", async () => {
+    const sourceUrl = $("url").value.trim();
+    const selector = sourceSelector.value.trim();
+    const selectedPrefix = prefix.value.trim();
+    const selectedMinValue = minValue.value.trim();
+    const selectedWaitAfterLoadMs = waitAfterLoadMs.value.trim();
+    const selectedPathIndex = Number(pathIndex.value);
+
+    if (!sourceUrl || !selector) {
+      discoveryStatus.textContent = "URL과 DOM selector를 먼저 입력하기";
+      discoveryStatus.style.color = "#b00020";
+      return;
+    }
+
+    discover.disabled = true;
+    discoveryStatus.style.color = "#666";
+    discoveryStatus.textContent = "로그인 세션으로 주소 가져오는 중...";
+    discoveryDebug.style.display = "none";
+    try {
+      const data = await requestJson("/api/link-rules/discover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: sourceUrl,
+          selector,
+          prefix: selectedPrefix,
+          minValue: selectedMinValue === "" ? undefined : Number(selectedMinValue),
+          waitAfterLoadMs: selectedWaitAfterLoadMs === "" ? undefined : Number(selectedWaitAfterLoadMs),
+          pathIndex: selectedPathIndex
+        })
+      });
+      pattern.value = data.pattern;
+      list.value = data.values.join(",");
+      discoveredTargets = data.targets;
+      discoveryStatus.title = Array.isArray(data.sampleUrls) ? data.sampleUrls.join("\n") : "";
+      const samples = Array.isArray(data.sampleUrls) ? data.sampleUrls : [];
+      discoveryDebugUrls.textContent = samples.join("\n");
+      discoveryDebug.style.display = samples.length ? "block" : "none";
+      const rejected = data.rejected || {};
+      const rejectedText = `제외: prefix ${rejected.prefix || 0}, 레벨 ${rejected.pathIndex || 0}, min ${rejected.minValue || 0}`;
+      if (data.matchedRoots === 0) {
+        discoveryStatus.style.color = "#b00020";
+        discoveryStatus.textContent = "selector와 일치하는 DOM을 찾지 못함";
+      } else if (data.extracted === 0) {
+        discoveryStatus.style.color = "#b00020";
+        discoveryStatus.textContent = `DOM ${data.matchedRoots}개를 찾았지만 주소 속성이 없음`;
+      } else if (data.found === 0) {
+        discoveryStatus.style.color = "#b00020";
+        discoveryStatus.textContent = `주소 후보 ${data.extracted}개, 통과 0개 (${rejectedText})`;
+      } else {
+        discoveryStatus.textContent = `DOM ${data.matchedRoots}개, 후보 ${data.extracted}개, 통과 ${data.found}개, dynamic 값 ${data.values.length}개 (${rejectedText})`;
+      }
+    } catch (err) {
+      discoveredTargets = [];
+      discoveryStatus.style.color = "#b00020";
+      discoveryStatus.textContent = `주소 가져오기 실패: ${err.message}`;
+    } finally {
+      discover.disabled = false;
+    }
+  });
+
   const toggleVisibility = () => {
     const t = type.value;
     staticWrap.style.display = t === "static" ? "flex" : "none";
     dynamicWrap.style.display = t === "dynamic" ? "flex" : "none";
+    discoveryWrap.style.display = t === "dynamic" ? "flex" : "none";
+    discoveryStatus.style.display = t === "dynamic" ? "block" : "none";
+    discoveryDebug.style.display = t === "dynamic" && discoveryDebugUrls.textContent ? "block" : "none";
   };
   type.addEventListener("change", toggleVisibility);
   toggleVisibility();
@@ -228,19 +407,33 @@ function addLinkRuleRow(rule) {
   row.appendChild(top);
   row.appendChild(staticWrap);
   row.appendChild(dynamicWrap);
+  row.appendChild(discoveryWrap);
+  row.appendChild(discoveryStatus);
+  row.appendChild(discoveryDebug);
   container.appendChild(row);
 
   row._getValue = () => {
     const t = type.value;
     if (t === "dynamic") {
-      return {
+      const value = {
         type: "dynamic",
         pattern: pattern.value.trim(),
         list: list.value.trim() || undefined,
         start: Number(start.value),
         step: Number(step.value),
-        max: Number(max.value)
+        max: Number(max.value),
+        minValue: minValue.value.trim() === "" ? undefined : Number(minValue.value),
+        source: sourceSelector.value.trim()
+          ? {
+              selector: sourceSelector.value.trim(),
+              prefix: prefix.value.trim() || undefined,
+              waitAfterLoadMs: waitAfterLoadMs.value.trim() === "" ? 2000 : Number(waitAfterLoadMs.value),
+              pathIndex: Number(pathIndex.value)
+            }
+          : undefined,
+        targets: discoveredTargets.length ? discoveredTargets : undefined
       };
+      return value;
     }
     return {
       type: "static",
@@ -303,9 +496,49 @@ function renderConfig(config) {
 
 }
 
+function createProgressId() {
+  if (globalThis.crypto && typeof globalThis.crypto.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function renderGenerationProgress(progressState) {
+  const result = $("result");
+  const phase = progressState?.phase || "starting";
+  const current = Number(progressState?.current) || 0;
+  const total = Number(progressState?.total) || 0;
+  const activeIndex = Math.min(total, current + 1);
+  const currentFile = typeof progressState?.file === "string" ? progressState.file : "";
+
+  let label = "PDF 생성 준비 중";
+  if (phase === "preparing") label = `대상 ${total}개 준비 완료`;
+  if (phase === "loading") label = `${activeIndex}/${total} 페이지 불러오는 중`;
+  if (phase === "rendering") label = `${activeIndex}/${total} PDF 렌더링 중${currentFile ? `: ${currentFile}` : ""}`;
+  if (phase === "generated") label = `${current}/${total} PDF 생성 완료${currentFile ? `: ${currentFile}` : ""}`;
+  if (phase === "done") label = `${total}/${total} PDF 생성 완료`;
+  if (phase === "error") label = `생성 실패: ${progressState.error || "Error"}`;
+
+  let progressValue = current;
+  if (total > 0 && phase === "loading") progressValue = Math.min(total, current + 0.15);
+  if (total > 0 && phase === "rendering") progressValue = Math.min(total, current + 0.6);
+  const percent = total > 0 ? Math.round((progressValue / total) * 100) : 0;
+
+  result.innerHTML = "";
+  const text = document.createElement("div");
+  text.textContent = total > 0 ? `${label} (${percent}%)` : label;
+  const bar = document.createElement("progress");
+  bar.max = total || 1;
+  bar.value = progressValue;
+  bar.style.width = "100%";
+  bar.style.maxWidth = "600px";
+  result.appendChild(text);
+  result.appendChild(bar);
+}
+
 async function onGenerate() {
   const result = $("result");
-  result.textContent = "Generating...";
+  renderGenerationProgress({ phase: "starting", current: 0, total: 0 });
 
   const config = serializeConfig();
   writeJson(LAST_CONFIG_KEY, config);
@@ -315,17 +548,34 @@ async function onGenerate() {
     return;
   }
 
-  const controller = new AbortController();
-  const timeoutMs = 5 * 60 * 1000;
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const progressId = createProgressId();
+  let progressStopped = false;
+  let progressPolling = false;
+  const pollProgress = async () => {
+    if (progressStopped || progressPolling) return;
+    progressPolling = true;
+    try {
+      const res = await fetch(`/api/generate-progress/${encodeURIComponent(progressId)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!progressStopped && data?.ok && data.progress) renderGenerationProgress(data.progress);
+    } catch {
+      return;
+    } finally {
+      progressPolling = false;
+    }
+  };
+  const progressTimer = setInterval(pollProgress, 350);
 
   let data = null;
   try {
     const res = await fetch("/generate", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(config),
-      signal: controller.signal
+      headers: {
+        "Content-Type": "application/json",
+        "X-Progress-Id": progressId
+      },
+      body: JSON.stringify(config)
     });
 
     data = await res.json().catch(() => null);
@@ -334,14 +584,11 @@ async function onGenerate() {
       return;
     }
   } catch (err) {
-    if (err && err.name === "AbortError") {
-      result.textContent = `Timeout (${Math.round(timeoutMs / 1000)}s)`;
-      return;
-    }
     result.textContent = `Network error: ${err && err.message ? err.message : String(err)}`;
     return;
   } finally {
-    clearTimeout(timer);
+    progressStopped = true;
+    clearInterval(progressTimer);
   }
 
   result.innerHTML = "";
@@ -361,23 +608,29 @@ async function onGenerate() {
   result.appendChild(list);
 }
 
-function onSaveTemplate() {
+async function onSaveTemplate() {
   const name = $("templateName").value.trim();
-  if (!name) return;
+  if (!name) {
+    showTemplateStatus("템플릿 이름을 입력하기", true);
+    return;
+  }
 
-  const templates = getTemplates();
-  templates[name] = serializeConfig();
-  setTemplates(templates);
-
-  refreshTemplateList(name);
+  try {
+    const config = serializeConfig();
+    await saveTemplateFile(name, config);
+    templateCache.set(name, config);
+    refreshTemplateList(name);
+    showTemplateStatus(`templates/${name}.json 저장 완료`);
+  } catch (err) {
+    showTemplateStatus(`저장 실패: ${err.message}`, true);
+  }
 }
 
 function onLoadTemplate() {
   const selected = $("templateList").value;
   if (!selected) return;
 
-  const templates = getTemplates();
-  const cfg = templates[selected];
+  const cfg = templateCache.get(selected);
   if (!cfg) return;
 
   $("templateName").value = selected;
@@ -385,18 +638,21 @@ function onLoadTemplate() {
   writeJson(LAST_CONFIG_KEY, cfg);
 }
 
-function onDeleteTemplate() {
+async function onDeleteTemplate() {
   const selected = $("templateList").value;
   if (!selected) return;
 
-  const templates = getTemplates();
-  delete templates[selected];
-  setTemplates(templates);
-
-  refreshTemplateList();
+  try {
+    await requestJson(`/api/templates/${encodeURIComponent(selected)}`, { method: "DELETE" });
+    templateCache.delete(selected);
+    refreshTemplateList();
+    showTemplateStatus(`${selected}.json 삭제 완료`);
+  } catch (err) {
+    showTemplateStatus(`삭제 실패: ${err.message}`, true);
+  }
 }
 
-function init() {
+async function init() {
   $("addField").addEventListener("click", () => {
     addFieldRow({ name: "", domSelector: "", text: "", fontSize: 25 });
   });
@@ -407,10 +663,15 @@ function init() {
   $("loadTemplate").addEventListener("click", onLoadTemplate);
   $("deleteTemplate").addEventListener("click", onDeleteTemplate);
 
-  refreshTemplateList();
-
   const last = readJson(LAST_CONFIG_KEY, null);
   renderConfig(last || defaultConfig());
+
+  try {
+    await reloadTemplates();
+    await migrateLegacyTemplates();
+  } catch (err) {
+    showTemplateStatus(`템플릿 로딩 실패: ${err.message}`, true);
+  }
 }
 
-init();
+init().catch((err) => showTemplateStatus(`초기화 실패: ${err.message}`, true));

@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const puppeteer = require("puppeteer");
+const { getBrowserProfileDir } = require("./browserProfile");
 
 function resolveUrl(baseUrl, maybeRelativeUrl) {
   return new URL(maybeRelativeUrl, baseUrl).href;
@@ -27,13 +28,25 @@ function buildLinkTargets(baseUrl, rules) {
   const targets = [];
   const safeRules = Array.isArray(rules) ? rules : [];
 
-  const parseNumberList = (value) => {
-    if (Array.isArray(value)) return value.map((v) => Number(v)).filter((n) => Number.isFinite(n));
-    if (typeof value !== "string") return [];
-    return value
-      .split(",")
-      .map((s) => Number(String(s).trim()))
-      .filter((n) => Number.isFinite(n));
+  const parseValueList = (value) => {
+    let list = [];
+    if (Array.isArray(value)) list = value.map((v) => String(v).trim()).filter(Boolean);
+    else if (typeof value === "string") {
+      list = value
+        .split(",")
+        .map((s) => String(s).trim())
+        .filter(Boolean);
+    }
+    return list.every((item) => Number.isFinite(Number(item)))
+      ? list.sort((a, b) => Number(a) - Number(b))
+      : list;
+  };
+  const passesMinValue = (value, minValue) => {
+    if (minValue === undefined || minValue === null || minValue === "") return true;
+    const parsedMin = Number(minValue);
+    const parsedValue = Number(value);
+    if (!Number.isFinite(parsedMin) || !Number.isFinite(parsedValue)) return true;
+    return parsedValue >= parsedMin;
   };
 
   for (const rule of safeRules) {
@@ -45,9 +58,32 @@ function buildLinkTargets(baseUrl, rules) {
     }
 
     if (rule.type === "dynamic" && typeof rule.pattern === "string") {
-      const list = parseNumberList(rule.list ?? rule.nList ?? rule.values ?? rule.numbers);
+      const list = parseValueList(rule.list ?? rule.nList ?? rule.values ?? rule.numbers);
+
+      if (Array.isArray(rule.targets) && rule.targets.length) {
+        const allowed = new Set(list);
+        const matchedTargets = [];
+        for (const item of rule.targets) {
+          if (!item || typeof item.url !== "string" || !item.url) continue;
+          const n = String(item.n ?? "");
+          if (allowed.size && !allowed.has(n)) continue;
+          if (!passesMinValue(n, rule.minValue)) continue;
+          matchedTargets.push({ url: resolveUrl(baseUrl, item.url), vars: { n } });
+        }
+        if (matchedTargets.every((target) => Number.isFinite(Number(target.vars.n)))) {
+          matchedTargets.sort((a, b) => Number(a.vars.n) - Number(b.vars.n));
+        }
+        targets.push(...matchedTargets);
+        continue;
+      }
+
+      if (rule.pattern.includes("*")) {
+        throw new Error("'*'가 있는 dynamic pattern은 DOM 주소 가져오기를 먼저 실행해야 함");
+      }
+
       if (list.length) {
         for (const n of list) {
+          if (!passesMinValue(n, rule.minValue)) continue;
           const replaced = rule.pattern.replace(/:n/g, String(n));
           targets.push({ url: resolveUrl(baseUrl, replaced), vars: { n } });
         }
@@ -62,6 +98,7 @@ function buildLinkTargets(baseUrl, rules) {
       }
 
       for (let n = start; step > 0 ? n <= max : n >= max; n += step) {
+        if (!passesMinValue(n, rule.minValue)) continue;
         const replaced = rule.pattern.replace(/:n/g, String(n));
         targets.push({ url: resolveUrl(baseUrl, replaced), vars: { n } });
       }
@@ -118,11 +155,6 @@ async function renderPageForPdf(page, config, headerValues) {
       const titleHeaderFontSize =
         Number.isFinite(rawTitleHeaderFontSize) && rawTitleHeaderFontSize > 0 ? rawTitleHeaderFontSize : 40;
       const bodySelector = cfg && cfg.body && typeof cfg.body.selector === "string" ? cfg.body.selector : "";
-      const assetTimeoutMs = Math.max(
-        0,
-        Number(cfg && cfg.render && cfg.render.assetTimeoutMs !== undefined ? cfg.render.assetTimeoutMs : 5000) || 0
-      );
-
       const head = document.head || document.getElementsByTagName("head")[0] || null;
       if (head) {
         for (const el of Array.from(document.body.querySelectorAll("style,link[rel='stylesheet']"))) {
@@ -288,30 +320,22 @@ async function renderPageForPdf(page, config, headerValues) {
         Number(cfg && cfg.render && cfg.render.bodyMaxWidthMm !== undefined ? cfg.render.bodyMaxWidthMm : 190) || 0
       );
 
-      const delay = (ms) => new Promise((r) => setTimeout(r, ms));
-      const withTimeout = async (promise, ms) => {
-        if (!ms) return promise;
-        return Promise.race([promise, delay(ms)]);
-      };
-
-      const images = Array.from(document.images || []);
-      const waitImages = Promise.all(
-        images.map((img) => (img.complete ? Promise.resolve() : new Promise((r) => (img.onload = img.onerror = r))))
-      );
-
-      const waitFonts =
-        document.fonts && document.fonts.ready
-          ? document.fonts.ready.catch(() => undefined)
-          : Promise.resolve();
-
-      await withTimeout(Promise.all([waitImages, waitFonts]), assetTimeoutMs);
     },
     config,
     headerValues
   );
 }
 
-async function generateAllPdfs(config, { outputDir }) {
+async function generateAllPdfs(config, { outputDir, onProgress }) {
+  const reportProgress = (progress) => {
+    if (typeof onProgress !== "function") return;
+    try {
+      onProgress(progress);
+    } catch {
+      return;
+    }
+  };
+
   if (!config || typeof config !== "object") {
     throw new Error("Invalid config (expected an object)");
   }
@@ -333,8 +357,12 @@ async function generateAllPdfs(config, { outputDir }) {
 
   const targets = buildLinkTargets(baseUrl, config.linkRules);
   const effectiveTargets = targets.length ? targets : [{ url: baseUrl, vars: {} }];
+  const total = effectiveTargets.length;
+  reportProgress({ phase: "preparing", current: 0, total });
 
-  const browser = await puppeteer.launch();
+  const browser = await puppeteer.launch({
+    userDataDir: getBrowserProfileDir()
+  });
   const page = await browser.newPage();
 
   const pdfFiles = [];
@@ -343,19 +371,8 @@ async function generateAllPdfs(config, { outputDir }) {
   try {
     let index = 1;
     for (const target of effectiveTargets) {
-      const timeoutMs = Math.max(
-        0,
-        Number(
-          config && config.navigation && config.navigation.timeoutMs !== undefined
-            ? config.navigation.timeoutMs
-            : 30000
-        ) || 0
-      );
-      try {
-        await page.goto(target.url, { waitUntil: "networkidle2", timeout: timeoutMs });
-      } catch {
-        await page.goto(target.url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
-      }
+      reportProgress({ phase: "loading", current: index - 1, total, index });
+      await page.goto(target.url, { waitUntil: "domcontentloaded", timeout: 0 });
 
       const headerValues = await resolveHeaderFieldValues(page, config);
       const filenameVars = {
@@ -372,14 +389,8 @@ async function generateAllPdfs(config, { outputDir }) {
       const outputFile = `${safe}`;
       const outputPath = path.join(outputDir, outputFile);
 
+      reportProgress({ phase: "rendering", current: index - 1, total, index, file: outputFile });
       await renderPageForPdf(page, config, headerValues);
-
-      const pdfTimeoutMs = Math.max(
-        0,
-        Number(config && config.pdf && config.pdf.timeoutMs !== undefined ? config.pdf.timeoutMs : 60000) || 0
-      );
-      const waitForFonts =
-        config && config.pdf && config.pdf.waitForFonts !== undefined ? Boolean(config.pdf.waitForFonts) : false;
 
       const docWidth = await page.evaluate(() => {
         const doc = document.documentElement;
@@ -399,19 +410,21 @@ async function generateAllPdfs(config, { outputDir }) {
         path: outputPath,
         format: "A4",
         printBackground: true,
-        timeout: pdfTimeoutMs,
-        waitForFonts,
+        timeout: 0,
+        waitForFonts: false,
         scale
       });
 
       pdfFiles.push(outputFile);
+      reportProgress({ phase: "generated", current: index, total, index, file: outputFile });
       index++;
     }
   } finally {
     await browser.close();
   }
 
+  reportProgress({ phase: "done", current: total, total });
   return pdfFiles;
 }
 
-module.exports = { generateAllPdfs };
+module.exports = { buildLinkTargets, generateAllPdfs };

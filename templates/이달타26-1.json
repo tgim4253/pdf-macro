@@ -1,0 +1,98 @@
+{
+  "url": "https://noah.haje.org/c/activity/title-of-month/10?ascending=false&order=activity",
+  "outputFilename": "report_{title}_{n}.pdf",
+  "header": {
+    "height": 160,
+    "fields": [
+      {
+        "name": "title",
+        "fontSize": 40,
+        "domSelector": "title",
+        "text": ""
+      }
+    ]
+  },
+  "linkRules": [
+    {
+      "type": "dynamic",
+      "pattern": "/t/*/:n/1",
+      "list": "7987,8001,8035,8100,8101,8208,8210,8236,8263,8267,8336,8346,8347,8352,8362,8364",
+      "start": 1,
+      "step": 1,
+      "max": 1,
+      "minValue": 7987,
+      "source": {
+        "selector": "tr",
+        "prefix": "https://noah.haje.org/t/",
+        "pathIndex": 2
+      },
+      "targets": [
+        {
+          "url": "/t/26-03-slay-the-spire-2-pc/7987/1",
+          "n": "7987"
+        },
+        {
+          "url": "/t/26-03-big-rigs-over-the-road-racing-pc/8001/1",
+          "n": "8001"
+        },
+        {
+          "url": "/t/26-03-last-command-pc/8035/1",
+          "n": "8035"
+        },
+        {
+          "url": "/t/26-04-a-dance-of-fire-and-ice-pc/8100/1",
+          "n": "8100"
+        },
+        {
+          "url": "/t/26-04-wild-animal-sports-day/8101/1",
+          "n": "8101"
+        },
+        {
+          "url": "/t/26-05-a-dance-of-fire-and-ice-pc/8208/1",
+          "n": "8208"
+        },
+        {
+          "url": "/t/26-05-only-up-pc/8210/1",
+          "n": "8210"
+        },
+        {
+          "url": "/t/26-05-pc/8236/1",
+          "n": "8236"
+        },
+        {
+          "url": "/t/26-05-geometry-dash/8263/1",
+          "n": "8263"
+        },
+        {
+          "url": "/t/26-05-gambonanza/8267/1",
+          "n": "8267"
+        },
+        {
+          "url": "/t/26-06-smash-it-wild-pc/8336/1",
+          "n": "8336"
+        },
+        {
+          "url": "/t/26-06-switch/8346/1",
+          "n": "8346"
+        },
+        {
+          "url": "/t/26-06-gta-gta-switch/8347/1",
+          "n": "8347"
+        },
+        {
+          "url": "/t/26-06-only-up-pc/8352/1",
+          "n": "8352"
+        },
+        {
+          "url": "/t/26-07-barda-backpack-roguelike/8362/1",
+          "n": "8362"
+        },
+        {
+          "url": "/t/26-07/8364/1",
+          "n": "8364"
+        }
+      ]
+    }
+  ],
+  "body": {}
+}
